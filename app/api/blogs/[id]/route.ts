@@ -7,6 +7,7 @@ import { requireAuth, forbidden } from '@/lib/auth';
 import { sanitizeSlug, isValidSlug, isPublicStatus } from '@/lib/blog';
 import { sanitizeBlogHtml, plainText } from '@/lib/blogHtml';
 import { scanClaims } from '@/lib/seo-automation/claims';
+import { normalizeBlogCategory } from '@/lib/blogCategories';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -66,6 +67,7 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
       if (body[field] !== undefined) update[field] = safeUrl(body[field]);
     }
     if (body.content !== undefined) update.content = sanitizeBlogHtml(body.content);
+    if (body.category !== undefined) update.category = normalizeBlogCategory(plainText(body.category, 60));
 
     const tags = normalizeList(body.tags);
     if (tags !== undefined) update.tags = tags;

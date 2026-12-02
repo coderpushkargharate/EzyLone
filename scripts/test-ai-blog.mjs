@@ -155,5 +155,14 @@ console.log('FAQ schema extraction');
   ok('no FAQ heading → nothing', extractFaqs('<h2>About</h2><h3>Q?</h3><p>A</p>').length === 0);
 }
 
+console.log('Blog categories');
+{
+  const { normalizeBlogCategory, BLOG_CATEGORIES, categoryQuery } = await import('../lib/blogCategories.ts');
+  ok('legacy slugs map to labels', normalizeBlogCategory('car-loan-topup') === 'Car Loan' && normalizeBlogCategory('Personal') === 'Personal Loan' && normalizeBlogCategory('commercial-vehicle') === 'Commercial Vehicle');
+  ok('labels are stable', BLOG_CATEGORIES.every((c) => normalizeBlogCategory(c) === c));
+  ok('AI topic categories are valid labels', Object.keys(CATEGORY_IMAGES).every((c) => BLOG_CATEGORIES.includes(c)));
+  ok('query matches legacy values', categoryQuery('Car Loan').$in.some((r) => r.test('car-loan-topup')) && categoryQuery('Personal Loan').$in.some((r) => r.test('Personal')));
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

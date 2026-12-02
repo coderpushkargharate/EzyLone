@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { connectDB } from '@/lib/db';
 import { Blog } from '@/lib/models/Blog';
 import { PUBLIC_BLOG_FILTER } from '@/lib/blog';
+import { normalizeBlogCategory } from '@/lib/blogCategories';
 import { TOPIC_CLUSTERS } from '@/lib/seo';
 
 interface Card {
@@ -30,7 +31,7 @@ export default async function RelatedArticles({ topic, heading }: { topic?: stri
     posts = (cluster
       ? recent.filter((b) => cluster.match.test([b.category, ...(b.tags || []), b.title].join(' ')))
       : recent
-    ).slice(0, 3);
+    ).slice(0, 3).map((b) => ({ ...b, category: normalizeBlogCategory(b.category) }));
   } catch {
     return null; // never break a product page because the blog query failed
   }

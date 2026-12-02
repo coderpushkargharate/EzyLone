@@ -63,6 +63,7 @@ import SeoTrafficPanel from '@/components/admin/SeoTrafficPanel';
 import AiBlogWriter from '@/components/admin/AiBlogWriter';
 import { runSeoChecklist, sanitizeSlug, type SeoCheckResult } from '@/lib/blog';
 import axios from 'axios';
+import { BLOG_CATEGORIES, DEFAULT_BLOG_CATEGORY, normalizeBlogCategory } from '@/lib/blogCategories';
 import AdminLoginForm from '@/components/AdminLoginForm';
 import EzyBrainManager from '@/components/admin/EzyBrainManager';
 import ChatAnalytics from '@/components/admin/ChatAnalytics';
@@ -1759,7 +1760,7 @@ function BlogsManager({
   isAdminUser?: boolean;
 }) {
   const emptyForm: BlogFormData = {
-    title: '', slug: '', excerpt: '', content: '', category: 'Personal', image: '',
+    title: '', slug: '', excerpt: '', content: '', category: DEFAULT_BLOG_CATEGORY, image: '',
     featuredImageAlt: '', author: '', authorBio: '', tags: '',
     seoTitle: '', seoDescription: '', focusKeyword: '', secondaryKeywords: '',
     canonicalUrl: '', ogTitle: '', ogDescription: '', ogImage: '',
@@ -1777,10 +1778,7 @@ function BlogsManager({
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [imagePreview, setImagePreview] = useState<string>('');
 
-  const categories = [
-    'Personal', 'Property Loans', 'Business',
-    'car-loan-bt', 'car-loan-new', 'used-car-loan', 'car-loan-topup', 'commercial-vehicle',
-  ];
+  const categories: readonly string[] = BLOG_CATEGORIES;
 
   useEffect(() => {
     if (selectedBlog) {
@@ -1789,7 +1787,7 @@ function BlogsManager({
         slug: selectedBlog.slug || '',
         excerpt: selectedBlog.excerpt || '',
         content: selectedBlog.content || '',
-        category: selectedBlog.category || 'Personal',
+        category: normalizeBlogCategory(selectedBlog.category),
         image: selectedBlog.image || '',
         featuredImageAlt: selectedBlog.featuredImageAlt || '',
         author: selectedBlog.author || '',
@@ -2238,7 +2236,7 @@ function BlogsManager({
                         </div>
                       </td>
                       <td className="px-4 md:px-6 py-4 whitespace-nowrap"><BlogStatusBadge status={status} /></td>
-                      <td className="px-4 md:px-6 py-4 whitespace-nowrap hidden md:table-cell"><span className="px-2 py-1 text-xs rounded-full bg-indigo-100 text-indigo-800">{blog.category}</span></td>
+                      <td className="px-4 md:px-6 py-4 whitespace-nowrap hidden md:table-cell"><span className="px-2 py-1 text-xs rounded-full bg-indigo-100 text-indigo-800">{normalizeBlogCategory(blog.category)}</span></td>
                       <td className="px-4 md:px-6 py-4 whitespace-nowrap text-sm text-gray-500 hidden sm:table-cell">{new Date(blog.publishedAt || blog.createdAt).toLocaleDateString()}</td>
                       <td className="px-4 md:px-6 py-4">
                         <div className="flex flex-wrap items-center gap-1.5">

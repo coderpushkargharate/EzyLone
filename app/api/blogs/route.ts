@@ -3,6 +3,7 @@ import { connectDB } from '@/lib/db';
 import { Blog } from '@/lib/models/Blog';
 import { getAuth, hasPermission, requireAuth } from '@/lib/auth';
 import { PUBLIC_BLOG_FILTER, sanitizeSlug, isValidSlug } from '@/lib/blog';
+import { normalizeBlogCategory } from '@/lib/blogCategories';
 import { sanitizeBlogHtml, plainText } from '@/lib/blogHtml';
 
 export const runtime = 'nodejs';
@@ -29,7 +30,7 @@ export async function GET(req: NextRequest) {
       .sort({ publishedAt: -1, createdAt: -1 })
       .limit(200)
       .lean();
-    return NextResponse.json(blogs);
+    return NextResponse.json(blogs.map((b) => ({ ...b, category: normalizeBlogCategory(b.category) })));
   } catch (error) {
     console.error('List blogs error:', error);
     return NextResponse.json({ message: 'Failed to load blogs' }, { status: 500 });
@@ -75,7 +76,7 @@ export async function POST(req: NextRequest) {
       slug,
       excerpt: plainText(body.excerpt, 500),
       content,
-      category: plainText(body.category, 60) || 'Personal',
+      category: normalizeBlogCategory(plainText(body.category, 60)),
       image: safeUrl(body.image),
       featuredImageAlt: plainText(body.featuredImageAlt, 200),
       author: plainText(body.author, 100) || auth.name,

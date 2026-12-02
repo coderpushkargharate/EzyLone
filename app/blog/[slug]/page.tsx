@@ -7,6 +7,7 @@ import { Blog } from '@/lib/models/Blog';
 import { PUBLIC_BLOG_FILTER } from '@/lib/blog';
 import { sanitizeBlogHtml } from '@/lib/blogHtml';
 import { extractFaqs } from '@/lib/blogFaq';
+import { normalizeBlogCategory, categoryQuery } from '@/lib/blogCategories';
 import { SITE_URL, jsonLd, siteCanonical, topicLinksFor } from '@/lib/seo';
 import { resizedImage, resizedSrcSet } from '@/lib/imageUrl';
 
@@ -47,7 +48,9 @@ interface BlogDoc {
 const getBlog = cache(async (slug: string): Promise<BlogDoc | null> => {
   try {
     await connectDB();
-    return (await Blog.findOne({ slug, ...PUBLIC_BLOG_FILTER }).lean()) as BlogDoc | null;
+    const blog = (await Blog.findOne({ slug, ...PUBLIC_BLOG_FILTER }).lean()) as BlogDoc | null;
+    if (blog) blog.category = normalizeBlogCategory(blog.category);
+    return blog;
   } catch {
     return null;
   }
@@ -71,7 +74,7 @@ const getRelated = cache(async (blog: BlogDoc): Promise<BlogDoc[]> => {
   try {
     await connectDB();
     const or: any[] = [];
-    if (blog.category) or.push({ category: blog.category });
+    if (blog.category) or.push({ category: categoryQuery(blog.category) });
     if (blog.tags && blog.tags.length) or.push({ tags: { $in: blog.tags } });
     const match: any = { slug: { $ne: blog.slug }, ...PUBLIC_BLOG_FILTER };
     if (or.length) match.$and = [{ $or: or }];
@@ -79,7 +82,7 @@ const getRelated = cache(async (blog: BlogDoc): Promise<BlogDoc[]> => {
       .sort({ publishedAt: -1, createdAt: -1 })
       .limit(3)
       .lean()) as unknown as BlogDoc[];
-    return rows;
+    return rows.map((r) => ({ ...r, category: normalizeBlogCategory(r.category) }));
   } catch {
     return [];
   }
@@ -338,20 +341,43 @@ export default async function BlogDetails(props: { params: Promise<{ slug: strin
       </div>
 
       <style dangerouslySetInnerHTML={{ __html: `
-        .blog-content h1, .blog-content h2, .blog-content h3 { margin: 1.5em 0 0.6em; color: #1a1a1a; line-height: 1.4; font-weight: 700; }
-        .blog-content h2 { font-size: 1.5rem; } .blog-content h3 { font-size: 1.25rem; }
+        /* Article body. Tailwind's base reset strips list markers, heading sizes and
+           margins, so every element the editor or AI writer can produce is styled here. */
+        .blog-content { overflow-wrap: anywhere; }
+        .blog-content > :first-child { margin-top: 0; }
+        .blog-content h1, .blog-content h2, .blog-content h3, .blog-content h4 { color: #111827; line-height: 1.35; font-weight: 700; scroll-margin-top: 96px; }
         /* Demote any stray H1 in body content so the page keeps exactly one H1 (the title). */
-        .blog-content h1 { font-size: 1.5rem; }
+        .blog-content h1, .blog-content h2 { font-size: 1.45rem; margin: 2em 0 0.7em; padding-top: 0.2em; }
+        .blog-content h3 { font-size: 1.18rem; margin: 1.6em 0 0.5em; }
+        .blog-content h4 { font-size: 1.05rem; margin: 1.4em 0 0.4em; }
         .blog-content p { margin: 1em 0; }
-        .blog-content ul, .blog-content ol { margin: 1em 0; padding-left: 24px; }
-        .blog-content li { margin: 0.5em 0; }
-        .blog-content a { color: #2064c8; text-decoration: underline; }
+        .blog-content strong, .blog-content b { color: #111827; font-weight: 600; }
+        .blog-content em, .blog-content i { font-style: italic; }
+        .blog-content ul, .blog-content ol { margin: 1em 0; padding-left: 1.5rem; }
+        .blog-content ul { list-style: disc; }
+        .blog-content ol { list-style: decimal; }
+        .blog-content ul ul { list-style: circle; margin: 0.4em 0; }
+        .blog-content ol ol, .blog-content ul ol { list-style: lower-alpha; margin: 0.4em 0; }
+        .blog-content li { margin: 0.45em 0; padding-left: 0.25rem; }
+        .blog-content li::marker { color: #2064c8; }
+        .blog-content li > p { margin: 0.25em 0; }
+        .blog-content a { color: #2064c8; text-decoration: underline; text-underline-offset: 2px; }
+        .blog-content a:hover { color: #174a96; }
         .blog-content img { max-width: 100%; height: auto; border-radius: 8px; margin: 1em 0; }
-        .blog-content table { width: 100%; border-collapse: collapse; margin: 1.5em 0; display: block; overflow-x: auto; }
-        .blog-content th, .blog-content td { border: 1px solid #e5e7eb; padding: 8px 12px; text-align: left; }
-        .blog-content blockquote { margin: 1.5em 0; padding: 12px 18px; border-left: 4px solid #2064c8; background: #f8fafc; color: #475569; font-style: italic; }
-        .blog-content code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-family: monospace; }
+        .blog-content table { width: 100%; border-collapse: collapse; margin: 1.5em 0; display: block; overflow-x: auto; font-size: 0.95rem; }
+        .blog-content th, .blog-content td { border: 1px solid #e5e7eb; padding: 8px 12px; text-align: left; vertical-align: top; }
+        .blog-content th { background: #f1f5f9; color: #111827; font-weight: 600; }
+        .blog-content tbody tr:nth-child(even) td { background: #f9fafb; }
+        .blog-content blockquote { margin: 1.5em 0; padding: 12px 18px; border-left: 4px solid #2064c8; background: #f8fafc; color: #475569; font-style: italic; border-radius: 0 8px 8px 0; }
+        .blog-content hr { margin: 2em 0; border: 0; border-top: 1px solid #e5e7eb; }
+        .blog-content code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 0.9em; }
         .blog-content pre { background: #1e293b; color: #e2e8f0; padding: 16px; border-radius: 8px; overflow-x: auto; margin: 1.5em 0; }
+        .blog-content pre code { background: transparent; padding: 0; }
+        @media (max-width: 640px) {
+          .blog-content h1, .blog-content h2 { font-size: 1.3rem; }
+          .blog-content h3 { font-size: 1.1rem; }
+          .blog-content ul, .blog-content ol { padding-left: 1.25rem; }
+        }
       ` }} />
     </article>
   );

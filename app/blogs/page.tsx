@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { connectDB } from '@/lib/db';
 import { Blog } from '@/lib/models/Blog';
 import { PUBLIC_BLOG_FILTER } from '@/lib/blog';
+import { normalizeBlogCategory } from '@/lib/blogCategories';
 import { SITE_URL, jsonLd } from '@/lib/seo';
 import { resizedImage, resizedSrcSet } from '@/lib/imageUrl';
 
@@ -26,12 +27,13 @@ interface BlogCard {
 async function getPublishedBlogs(): Promise<BlogCard[]> {
   try {
     await connectDB();
-    return (await Blog.find(PUBLIC_BLOG_FILTER, {
+    const rows = (await Blog.find(PUBLIC_BLOG_FILTER, {
       title: 1, slug: 1, excerpt: 1, image: 1, featuredImageAlt: 1,
       category: 1, author: 1, publishedAt: 1, createdAt: 1,
     })
       .sort({ publishedAt: -1, createdAt: -1 })
       .lean()) as unknown as BlogCard[];
+    return rows.map((b) => ({ ...b, category: normalizeBlogCategory(b.category) }));
   } catch {
     return [];
   }
