@@ -11,6 +11,7 @@ import { checkGoogleHealth, checkMetaHealth } from './health';
 import { syncGoogleMetrics, syncMetaInsights } from './insights';
 import { backoffMs, shouldDeadLetter, MAX_ATTEMPTS } from './retry';
 import { mlog, syncLog } from './log';
+import { runAiBlogBatch, automationEnabled, aiConfigured } from '@/lib/seo-automation/run';
 
 // Durable, restart-safe background processing on MongoDB (the deployment is a
 // long-running `next start` under PM2 with no separate queue service).
@@ -162,6 +163,16 @@ export async function runWorkerTick(opts: { periodicJobs?: boolean } = {}): Prom
         await syncMetaInsights(30).catch(() => undefined);
         await syncGoogleMetrics(30).catch(() => undefined);
       });
+      // AI blog writer: once a week, only when SEO_AUTOMATION_ENABLED=true.
+      // Started in the background (a run takes minutes) so it never holds up
+      // lead/conversion delivery; the writer has its own DB lease.
+      if (automationEnabled() && aiConfigured()) {
+        await periodic('seo:weekly-ai-blogs', 7 * 86_400_000, async () => {
+          void runAiBlogBatch({ trigger: 'schedule' })
+            .then((r) => mlog('info', 'ai_blog_run', { runId: r.runId, status: r.status, created: r.created.length, failed: r.failed.length }))
+            .catch((e) => mlog('error', 'ai_blog_run_failed', { error: e instanceof Error ? e.message : String(e) }));
+        });
+      }
     }
     const summary = { leads, events, ms: Date.now() - started };
     const did = Object.keys(leads).length + Object.keys(events).length;

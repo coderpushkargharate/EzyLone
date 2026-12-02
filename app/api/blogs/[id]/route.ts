@@ -6,6 +6,7 @@ import { Blog } from '@/lib/models/Blog';
 import { requireAuth, forbidden } from '@/lib/auth';
 import { sanitizeSlug, isValidSlug, isPublicStatus } from '@/lib/blog';
 import { sanitizeBlogHtml, plainText } from '@/lib/blogHtml';
+import { scanClaims } from '@/lib/seo-automation/claims';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -93,6 +94,12 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
         history.delete(newSlug);
         update.previousSlugs = Array.from(history);
       }
+    }
+
+    // AI-written post: refresh the claims flags shown to reviewers.
+    if (current.origin === 'ai') {
+      const pick = (k: string) => (update[k] !== undefined ? String(update[k]) : String((current as unknown as Record<string, unknown>)[k] ?? ''));
+      update['ai.claimFlags'] = scanClaims(['title', 'excerpt', 'seoTitle', 'seoDescription', 'content'].map(pick).join('\n'));
     }
 
     // Editing an already-published post => bump modifiedAt (dateModified).

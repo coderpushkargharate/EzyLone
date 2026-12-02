@@ -17,6 +17,7 @@
     "test:marketing-runtime": "node scripts/test-marketing-runtime.mjs",
     "check:env": "node scripts/check-env.mjs",
     "test:seo": "node scripts/test-seo-tools.mjs",
+    "test:ai-blog": "node --import ./scripts/lib/register-ts.mjs scripts/test-ai-blog.mjs",
     "seo:weekly": "node scripts/seo/weekly-report.mjs",
     "seo:gsc": "node scripts/seo/gsc-report.mjs",
     "seo:ga4": "node scripts/seo/ga4-report.mjs"

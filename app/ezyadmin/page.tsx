@@ -57,6 +57,7 @@ import {
 import './admin.css';
 import { PageHead } from '@/components/admin/PageHead';
 import SeoTrafficPanel from '@/components/admin/SeoTrafficPanel';
+import AiBlogWriter from '@/components/admin/AiBlogWriter';
 import { runSeoChecklist, sanitizeSlug, type SeoCheckResult } from '@/lib/blog';
 import axios from 'axios';
 import AdminLoginForm from '@/components/AdminLoginForm';
@@ -122,6 +123,9 @@ interface Blog {
   ogTitle?: string;
   ogDescription?: string;
   ogImage?: string;
+  origin?: 'human' | 'ai';
+  ai?: { topicId?: number; qualityScore?: number; warnings?: string[]; claimFlags?: { rule: string; label: string; excerpt: string }[] };
+  claimsReview?: { reviewedBy?: string; reviewedAt?: string };
   publishedAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -862,9 +866,9 @@ function AdminDashboard({
   };
 
   // 🔥 NEW: Blog approval-workflow status change (submit / approve / reject / unpublish)
-  const handleBlogStatus = async (blogId: string, status: BlogStatus, rejectionReason?: string) => {
+  const handleBlogStatus = async (blogId: string, status: BlogStatus, rejectionReason?: string, claimsReviewed?: boolean) => {
     try {
-      await axios.post(`/api/blogs/${blogId}/status`, { status, rejectionReason });
+      await axios.post(`/api/blogs/${blogId}/status`, { status, rejectionReason, claimsReviewed });
       fetchBlogs();
       return { success: true };
     } catch (error: any) {
@@ -1126,6 +1130,7 @@ function AdminDashboard({
             onUpdateBlog={handleUpdateBlog}
             onDeleteBlog={handleDeleteBlog}
             onBlogStatus={handleBlogStatus}
+            onRefreshBlogs={fetchBlogs}
             loadingBlogs={loading.blogs}
             // Testimonials props
             testimonials={testimonials}
@@ -1738,13 +1743,14 @@ function BlogStatusBadge({ status }: { status?: BlogStatus }) {
 const SITE_ORIGIN = 'https://www.ezyloan.co.in';
 
 function BlogsManager({
-  blogs, selectedBlog, setSelectedBlog, onCreateBlog, onUpdateBlog, onDeleteBlog, onBlogStatus, loadingBlogs, isAdminUser
+  blogs, selectedBlog, setSelectedBlog, onCreateBlog, onUpdateBlog, onDeleteBlog, onBlogStatus, onRefreshBlogs, loadingBlogs, isAdminUser
 }: {
   blogs: Blog[]; selectedBlog: Blog | null; setSelectedBlog: (blog: Blog | null) => void;
   onCreateBlog: (data: BlogFormData) => Promise<{ success: boolean; message?: string }>;
   onUpdateBlog: (id: string, data: Partial<BlogFormData>) => Promise<{ success: boolean; message?: string }>;
   onDeleteBlog: (id: string) => void;
-  onBlogStatus: (id: string, status: BlogStatus, rejectionReason?: string) => Promise<{ success: boolean; message?: string }>;
+  onBlogStatus: (id: string, status: BlogStatus, rejectionReason?: string, claimsReviewed?: boolean) => Promise<{ success: boolean; message?: string }>;
+  onRefreshBlogs?: () => void;
   loadingBlogs: boolean;
   isAdminUser?: boolean;
 }) {
@@ -1893,7 +1899,14 @@ function BlogsManager({
     }
     const verb = status === 'published' ? 'publish' : status === 'archived' ? 'unpublish' : status;
     if (status === 'archived' && !window.confirm('Unpublish this blog? It will be removed from the site and sitemap.')) return;
-    const res = await onBlogStatus(blog._id, status, reason);
+    // AI-written posts need an explicit "I have read it" before going live.
+    let claimsReviewed: boolean | undefined;
+    if (status === 'published' && blog.origin === 'ai') {
+      const warn = blog.ai?.warnings?.length ? `\n\nReviewer notes:\n• ${blog.ai.warnings.join('\n• ')}` : '';
+      if (!window.confirm(`Publish this AI-written article?\n\nConfirm you have read the whole post and that it is accurate, on-topic and makes no rate, approval-time or lender claims beyond /loan-disclosure.${warn}`)) return;
+      claimsReviewed = true;
+    }
+    const res = await onBlogStatus(blog._id, status, reason, claimsReviewed);
     if (!res.success) alert(res.message || `Failed to ${verb} blog`);
   };
 
@@ -2090,6 +2103,8 @@ function BlogsManager({
         </form>
       </div>
 
+      <AiBlogWriter isAdminUser={!!isAdminUser} onCreated={() => onRefreshBlogs?.()} />
+
       {/* Status filter */}
       <div className="flex flex-wrap gap-2 mb-3">
         {(['all', 'draft', 'pending', 'published', 'rejected', 'archived'] as const).map((s) => (
@@ -2138,6 +2153,21 @@ function BlogsManager({
                               {blog.title}
                             </p>
                             <p className="text-sm text-gray-500 truncate max-w-xs">{blog.excerpt}</p>
+                            {blog.origin === 'ai' && (
+                              <p className="text-xs mt-1 flex flex-wrap items-center gap-1.5">
+                                <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 font-medium">AI draft</span>
+                                {typeof blog.ai?.qualityScore === 'number' && <span className="text-gray-500">quality {blog.ai.qualityScore}/100</span>}
+                                {blog.claimsReview?.reviewedBy && <span className="text-gray-500">reviewed by {blog.claimsReview.reviewedBy}</span>}
+                              </p>
+                            )}
+                            {blog.origin === 'ai' && !!blog.ai?.claimFlags?.length && status !== 'published' && (
+                              <details className="text-xs text-red-700 mt-1">
+                                <summary className="cursor-pointer">{blog.ai.claimFlags.length} claim(s) to fix before publishing</summary>
+                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                  {blog.ai.claimFlags.map((f, i) => <li key={i}><strong>{f.label}</strong>: “{f.excerpt}”</li>)}
+                                </ul>
+                              </details>
+                            )}
                             {status === 'rejected' && blog.rejectionReason && <p className="text-xs text-red-600 mt-1">Rejected: {blog.rejectionReason}</p>}
                           </div>
                         </div>

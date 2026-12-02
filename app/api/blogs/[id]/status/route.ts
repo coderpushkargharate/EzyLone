@@ -7,6 +7,7 @@ import { audit } from '@/lib/audit';
 import { requireAuth, forbidden } from '@/lib/auth';
 import { canTransition, runSeoChecklist, isPublicStatus } from '@/lib/blog';
 import { plainText } from '@/lib/blogHtml';
+import { scanClaims } from '@/lib/seo-automation/claims';
 
 // Employees can only submit a post for review or pull it back to draft.
 // Publishing, rejecting, archiving and un-publishing are admin decisions.
@@ -29,9 +30,10 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
   if (!isValidObjectId(params.id)) return NextResponse.json({ message: 'Blog not found' }, { status: 404 });
 
   try {
-    const { status, rejectionReason } = (await req.json()) as {
+    const { status, rejectionReason, claimsReviewed } = (await req.json()) as {
       status: BlogStatus;
       rejectionReason?: string;
+      claimsReviewed?: boolean;
     };
 
     if (!status || !BLOG_STATUSES.includes(status)) {
@@ -76,6 +78,31 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
           { status: 422 }
         );
       }
+
+      // AI-written posts: the current text is re-scanned for financial claims
+      // that need management approval, and the publishing admin must confirm
+      // they have read it. (Human-written posts keep the existing behaviour.)
+      if (blog.origin === 'ai') {
+        const flags = scanClaims([blog.title, blog.excerpt, blog.seoTitle, blog.seoDescription, blog.content].join('\n'));
+        if (blog.ai) blog.ai.claimFlags = flags;
+        if (flags.length > 0) {
+          await blog.save();
+          return NextResponse.json(
+            {
+              message: 'Cannot publish: this AI-written post contains claims that need management approval. Edit these sentences first.',
+              errors: flags.map((f) => `${f.label}: "${f.excerpt}"`),
+            },
+            { status: 422 }
+          );
+        }
+        if (claimsReviewed !== true) {
+          return NextResponse.json(
+            { message: 'Confirm that you have read this AI-written post before publishing.', needsReviewConfirmation: true },
+            { status: 422 }
+          );
+        }
+        blog.claimsReview = { reviewedBy: gate.auth.username, reviewedAt: new Date() };
+      }
     }
 
     if (status === 'rejected') {
@@ -103,7 +130,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
       /* best-effort */
     }
 
-    await audit(gate.auth, 'blog_status', blog.slug, { from, to: status }, req);
+    await audit(gate.auth, 'blog_status', blog.slug, { from, to: status, ...(blog.origin === 'ai' ? { origin: 'ai' } : {}) }, req);
     return NextResponse.json({ message: `Blog ${status}`, blog });
   } catch (error) {
     console.error('Blog status error:', error);

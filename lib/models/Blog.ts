@@ -45,6 +45,23 @@ export interface IBlog extends Document {
   ogDescription?: string;
   ogImage?: string;
 
+  // --- AI writer provenance (additive; human posts keep origin 'human') ---
+  origin: 'human' | 'ai';
+  ai?: {
+    topicId?: number;
+    runId?: string;
+    model?: string;
+    generatedAt?: Date;
+    qualityScore?: number;
+    warnings?: string[];
+    claimFlags?: { rule: string; label: string; excerpt: string }[];
+    removedLinks?: string[];
+    inputTokens?: number;
+    outputTokens?: number;
+  };
+  // Set by the admin who published an AI post after reading it.
+  claimsReview?: { reviewedBy?: string; reviewedAt?: Date };
+
   createdAt: Date;
   updatedAt: Date;
 }
@@ -85,6 +102,21 @@ const BlogSchema = new Schema<IBlog>(
     ogTitle: String,
     ogDescription: String,
     ogImage: String,
+
+    origin: { type: String, enum: ['human', 'ai'], default: 'human' },
+    ai: {
+      topicId: Number,
+      runId: String,
+      model: String,
+      generatedAt: Date,
+      qualityScore: Number,
+      warnings: { type: [String], default: undefined },
+      claimFlags: { type: [{ rule: String, label: String, excerpt: String, _id: false }], default: undefined },
+      removedLinks: { type: [String], default: undefined },
+      inputTokens: Number,
+      outputTokens: Number,
+    },
+    claimsReview: { reviewedBy: String, reviewedAt: Date },
   },
   {
     timestamps: true,
@@ -95,6 +127,8 @@ const BlogSchema = new Schema<IBlog>(
 
 // Fast lookups when an old slug is requested (301 redirect path).
 BlogSchema.index({ previousSlugs: 1 });
+// One AI draft per planned topic (sparse: human posts have no ai.topicId).
+BlogSchema.index({ 'ai.topicId': 1 }, { unique: true, sparse: true });
 
 export const Blog: Model<IBlog> =
   (mongoose.models.Blog as Model<IBlog>) || mongoose.model<IBlog>('Blog', BlogSchema);

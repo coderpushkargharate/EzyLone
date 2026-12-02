@@ -122,6 +122,9 @@ if (STAGING) {
   need('SMTP_PASS', 'lead/alert email');
   need('FROM_EMAIL', 'sender (must match SMTP_USER for Gmail)');
 }
+if (String(env.SEO_AUTOMATION_ENABLED || '').toLowerCase() === 'true') {
+  row(has('ANTHROPIC_API_KEY') ? 'PASS' : 'FAIL', 'SEO_AUTOMATION_ENABLED', has('ANTHROPIC_API_KEY') ? `on — weekly AI drafts (${env.SEO_WEEKLY_BLOG_TARGET || 3}/week) bill ANTHROPIC_API_KEY` : 'on, but ANTHROPIC_API_KEY is unset — the weekly writer will not run');
+}
 
 // ── Report ────────────────────────────────────────────────────────────────
 console.log(`Environment check — target: ${target}`);
