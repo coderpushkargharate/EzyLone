@@ -12,7 +12,7 @@ import { SeoRun } from '@/lib/models/SeoRun';
 import { JobLease } from '@/lib/models/MarketingSupport';
 import { PUBLIC_BLOG_FILTER, sanitizeSlug, isValidSlug } from '@/lib/blog';
 import { sanitizeBlogHtml, plainText } from '@/lib/blogHtml';
-import { READY_TOPICS, CATEGORY_IMAGES, type BlogTopic } from './topics';
+import { READY_TOPICS, BLOG_TOPICS, CATEGORY_IMAGES, type BlogTopic } from './topics';
 import { findDuplicate, type ExistingPost } from './dedupe';
 import { enforceLinks, assessQuality } from './postprocess';
 import { scanClaims } from './claims';
@@ -142,9 +142,9 @@ export async function runAiBlogBatch(opts: { trigger: 'schedule' | 'manual'; cou
           failures.push(e.message);
           break; // no point trying other topics
         }
-        if (e instanceof GeneratorError && e.kind === 'api') {
+        if (e instanceof GeneratorError && (e.kind === 'api' || e.kind === 'billing')) {
           failures.push(e.message);
-          break; // outage / rate limit: stop, the next run retries
+          break; // outage / rate limit / no credit: stop, the next run retries
         }
         failed.push({ topicId: topic.id, reason: e instanceof Error ? e.message.slice(0, 300) : String(e) });
       }
@@ -174,16 +174,17 @@ export async function runAiBlogBatch(opts: { trigger: 'schedule' | 'manual'; cou
   return { runId, status, created, skipped, failed, message: failures.join(' ') || undefined };
 }
 
-async function saveDraft(
+type DraftFields = Record<string, unknown> & { slug: string };
+
+/** Turn the model's article into checked, sanitised Blog fields (no DB write). */
+function buildDraft(
   topic: BlogTopic,
   res: Awaited<ReturnType<typeof generateArticle>>,
   runId: string,
-  takenSlugs: Set<string>,
+  slug: string,
   blogSlugs: string[]
-): Promise<{ topicId: number; slug: string; blogId: string; score: number; flags: number } | { problem: string }> {
+): { fields: DraftFields; score: number; flags: number } | { problem: string } {
   const a = res.article;
-  const slug = uniqueSlug(a.slug || a.title, takenSlugs);
-
   const links = enforceLinks(a.html, blogSlugs, slug);
   const html = sanitizeBlogHtml(links.html);
   const title = plainText(a.title, 120);
@@ -196,37 +197,125 @@ async function saveDraft(
 
   const claimFlags = scanClaims([title, excerpt, seoTitle, seoDescription, html].join('\n'));
 
-  const blog = await Blog.create({
-    title,
-    slug,
-    content: html,
-    excerpt,
-    category: topic.category,
-    image: CATEGORY_IMAGES[topic.category],
-    featuredImageAlt: plainText(a.featuredImageAlt, 160) || title,
-    status: 'pending',
-    author: AI_AUTHOR,
-    authorBio: AI_AUTHOR_BIO,
-    tags: a.tags.map((t) => plainText(t, 40)).filter(Boolean),
-    seoTitle,
-    seoDescription,
-    focusKeyword: topic.keyword,
-    secondaryKeywords: a.secondaryKeywords.map((k) => plainText(k, 80)).filter(Boolean),
-    origin: 'ai',
-    ai: {
-      topicId: topic.id,
-      runId,
-      model: res.model,
-      generatedAt: new Date(),
-      qualityScore: quality.score,
-      warnings: quality.warnings,
-      claimFlags,
-      removedLinks: links.removed.slice(0, 20),
-      inputTokens: res.inputTokens,
-      outputTokens: res.outputTokens,
+  return {
+    score: quality.score,
+    flags: claimFlags.length,
+    fields: {
+      title,
+      slug,
+      content: html,
+      excerpt,
+      category: topic.category,
+      image: CATEGORY_IMAGES[topic.category],
+      featuredImageAlt: plainText(a.featuredImageAlt, 160) || title,
+      status: 'pending',
+      author: AI_AUTHOR,
+      authorBio: AI_AUTHOR_BIO,
+      tags: a.tags.map((t) => plainText(t, 40)).filter(Boolean),
+      seoTitle,
+      seoDescription,
+      focusKeyword: topic.keyword,
+      secondaryKeywords: a.secondaryKeywords.map((k) => plainText(k, 80)).filter(Boolean),
+      origin: 'ai',
+      ai: {
+        topicId: topic.id,
+        runId,
+        model: res.model,
+        generatedAt: new Date(),
+        qualityScore: quality.score,
+        warnings: quality.warnings,
+        claimFlags,
+        removedLinks: links.removed.slice(0, 20),
+        inputTokens: res.inputTokens,
+        outputTokens: res.outputTokens,
+      },
     },
-  });
-  return { topicId: topic.id, slug, blogId: String(blog._id), score: quality.score, flags: claimFlags.length };
+  };
+}
+
+async function saveDraft(
+  topic: BlogTopic,
+  res: Awaited<ReturnType<typeof generateArticle>>,
+  runId: string,
+  takenSlugs: Set<string>,
+  blogSlugs: string[]
+): Promise<{ topicId: number; slug: string; blogId: string; score: number; flags: number } | { problem: string }> {
+  const slug = uniqueSlug(res.article.slug || res.article.title, takenSlugs);
+  const built = buildDraft(topic, res, runId, slug, blogSlugs);
+  if ('problem' in built) return built;
+  const blog = await Blog.create(built.fields);
+  return { topicId: topic.id, slug, blogId: String(blog._id), score: built.score, flags: built.flags };
+}
+
+export type RegenerateResult =
+  | { ok: true; slug: string; score: number; flags: number; runId: string }
+  | { ok: false; status: number; message: string };
+
+/**
+ * Rewrite one AI draft from its planned topic, in place. Only for posts that
+ * are not public (draft / pending / rejected). The slug is kept, the post
+ * returns to 'pending', and any schedule or earlier review is cleared, so the
+ * new text needs a fresh admin read before it can go live. Logged as a run.
+ */
+export async function regenerateAiDraft(blogId: string, startedBy: string): Promise<RegenerateResult> {
+  if (!aiConfigured()) return { ok: false, status: 400, message: 'ANTHROPIC_API_KEY is not set on the server.' };
+  await connectDB();
+  const blog = await Blog.findById(blogId);
+  if (!blog) return { ok: false, status: 404, message: 'Blog not found' };
+  if (blog.origin !== 'ai' || typeof blog.ai?.topicId !== 'number') {
+    return { ok: false, status: 400, message: 'Only AI-written posts can be regenerated.' };
+  }
+  if (!['draft', 'pending', 'rejected'].includes(blog.status)) {
+    return { ok: false, status: 400, message: 'Unpublish (archive → draft) the post before regenerating it.' };
+  }
+  const topic = BLOG_TOPICS.find((t) => t.id === blog.ai!.topicId);
+  if (!topic) return { ok: false, status: 400, message: `Topic #${blog.ai.topicId} no longer exists in the content plan.` };
+  if (topic.status !== 'ready') return { ok: false, status: 400, message: `Topic #${topic.id} is blocked: ${topic.note || 'needs approval'}` };
+
+  if (!(await acquireLease())) return { ok: false, status: 409, message: 'Another AI run is in progress. Try again in a few minutes.' };
+  const runId = `ai-${new Date().toISOString().slice(0, 10)}-${crypto.randomBytes(3).toString('hex')}`;
+  const run = await SeoRun.create({ _id: runId, trigger: 'manual', startedBy, requested: 1, aiModel: seoModel() });
+  let result: RegenerateResult;
+  let tokens = { inputTokens: 0, outputTokens: 0 };
+  try {
+    const published = await Blog.find(PUBLIC_BLOG_FILTER, 'slug title').sort({ publishedAt: -1 }).limit(150).lean();
+    const linkable = published.map((b) => ({ slug: b.slug, title: b.title }));
+    const res = await generateArticle(topic, linkable);
+    tokens = { inputTokens: res.inputTokens, outputTokens: res.outputTokens };
+    const built = buildDraft(topic, res, runId, blog.slug, linkable.map((p) => p.slug));
+    if ('problem' in built) {
+      result = { ok: false, status: 422, message: built.problem };
+    } else {
+      const { slug: _keep, ...fields } = built.fields;
+      void _keep;
+      await Blog.updateOne(
+        { _id: blog._id },
+        { $set: fields, $unset: { schedule: 1, claimsReview: 1, rejectionReason: 1 } }
+      );
+      result = { ok: true, slug: blog.slug, score: built.score, flags: built.flags, runId };
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message.slice(0, 300) : String(e);
+    result = { ok: false, status: e instanceof GeneratorError && e.kind === 'billing' ? 402 : 502, message: msg };
+  } finally {
+    await releaseLease();
+  }
+
+  await SeoRun.updateOne(
+    { _id: run._id },
+    {
+      $set: {
+        status: result.ok ? 'done' : 'failed',
+        created: result.ok ? [{ topicId: topic.id, slug: blog.slug, blogId: String(blog._id), score: result.score, flags: result.flags }] : [],
+        skipped: [],
+        failed: result.ok ? [] : [{ topicId: topic.id, reason: `Regenerate: ${result.message}` }],
+        failures: [],
+        ...tokens,
+        finishedAt: new Date(),
+      },
+    }
+  );
+  return result;
 }
 
 /** Status for the admin panel. */

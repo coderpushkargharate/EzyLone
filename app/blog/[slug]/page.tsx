@@ -6,6 +6,7 @@ import { connectDB } from '@/lib/db';
 import { Blog } from '@/lib/models/Blog';
 import { PUBLIC_BLOG_FILTER } from '@/lib/blog';
 import { sanitizeBlogHtml } from '@/lib/blogHtml';
+import { extractFaqs } from '@/lib/blogFaq';
 import { SITE_URL, jsonLd, siteCanonical, topicLinksFor } from '@/lib/seo';
 import { resizedImage, resizedSrcSet } from '@/lib/imageUrl';
 
@@ -185,6 +186,19 @@ export default async function BlogDetails(props: { params: Promise<{ slug: strin
     ],
   };
 
+  // FAQPage structured data — only when the article has a visible
+  // "Frequently asked questions" section; mirrors it word for word.
+  const faqs = extractFaqs(sanitizeBlogHtml(blog.content));
+  const faqSchema = faqs.length >= 2 ? {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: faqs.map((f) => ({
+      '@type': 'Question',
+      name: f.question,
+      acceptedAnswer: { '@type': 'Answer', text: f.answer },
+    })),
+  } : null;
+
   // ~200 words a minute, like the Mappingg blog.
   const wordCount = String(blog.content || '').replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length;
   const readMinutes = Math.max(1, Math.round(wordCount / 200));
@@ -196,6 +210,7 @@ export default async function BlogDetails(props: { params: Promise<{ slug: strin
     <article className="max-w-3xl mx-auto px-4 sm:px-6 page-top section-pb">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(articleSchema) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema) }} />
+      {faqSchema && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(faqSchema) }} />}
 
       {/* Breadcrumb */}
       <nav aria-label="Breadcrumb" className="text-sm text-gray-500 mb-6">

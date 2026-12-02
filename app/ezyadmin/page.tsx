@@ -52,7 +52,10 @@ import {
   TrendingDown,
   Menu,
   ChevronsLeft,
-  ChevronsRight
+  ChevronsRight,
+  RefreshCw,
+  CalendarClock,
+  FileSearch
 } from 'lucide-react';
 import './admin.css';
 import { PageHead } from '@/components/admin/PageHead';
@@ -126,6 +129,7 @@ interface Blog {
   origin?: 'human' | 'ai';
   ai?: { topicId?: number; qualityScore?: number; warnings?: string[]; claimFlags?: { rule: string; label: string; excerpt: string }[] };
   claimsReview?: { reviewedBy?: string; reviewedAt?: string };
+  schedule?: { publishAt?: string; by?: string; error?: string };
   publishedAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -866,9 +870,9 @@ function AdminDashboard({
   };
 
   // 🔥 NEW: Blog approval-workflow status change (submit / approve / reject / unpublish)
-  const handleBlogStatus = async (blogId: string, status: BlogStatus, rejectionReason?: string, claimsReviewed?: boolean) => {
+  const handleBlogStatus = async (blogId: string, status: BlogStatus, rejectionReason?: string, claimsReviewed?: boolean, scheduleAt?: string) => {
     try {
-      await axios.post(`/api/blogs/${blogId}/status`, { status, rejectionReason, claimsReviewed });
+      await axios.post(`/api/blogs/${blogId}/status`, { status, rejectionReason, claimsReviewed, scheduleAt });
       fetchBlogs();
       return { success: true };
     } catch (error: any) {
@@ -1749,7 +1753,7 @@ function BlogsManager({
   onCreateBlog: (data: BlogFormData) => Promise<{ success: boolean; message?: string }>;
   onUpdateBlog: (id: string, data: Partial<BlogFormData>) => Promise<{ success: boolean; message?: string }>;
   onDeleteBlog: (id: string) => void;
-  onBlogStatus: (id: string, status: BlogStatus, rejectionReason?: string, claimsReviewed?: boolean) => Promise<{ success: boolean; message?: string }>;
+  onBlogStatus: (id: string, status: BlogStatus, rejectionReason?: string, claimsReviewed?: boolean, scheduleAt?: string) => Promise<{ success: boolean; message?: string }>;
   onRefreshBlogs?: () => void;
   loadingBlogs: boolean;
   isAdminUser?: boolean;
@@ -1766,6 +1770,8 @@ function BlogsManager({
   const [error, setError] = useState('');
   const [showSeo, setShowSeo] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | BlogStatus>('all');
+  const [previewBlog, setPreviewBlog] = useState<Blog | null>(null);
+  const [regenerating, setRegenerating] = useState<string | null>(null);
 
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
@@ -1891,6 +1897,44 @@ function BlogsManager({
     setError('');
   };
 
+  const confirmAiRead = (blog: Blog, action: string) => {
+    const warn = blog.ai?.warnings?.length ? `\n\nReviewer notes:\n• ${blog.ai.warnings.join('\n• ')}` : '';
+    return window.confirm(`${action} this AI-written article?\n\nConfirm you have read the whole post and that it is accurate, on-topic and makes no rate, approval-time or lender claims beyond /loan-disclosure.${warn}`);
+  };
+
+  // Approve now, go live later. Every publish check runs now and again at go-live.
+  const doSchedule = async (blog: Blog) => {
+    const def = new Date(Date.now() + 86_400_000);
+    def.setMinutes(0, 0, 0);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const suggestion = `${def.getFullYear()}-${pad(def.getMonth() + 1)}-${pad(def.getDate())} ${pad(def.getHours())}:00`;
+    const input = window.prompt('Publish at (your local time, YYYY-MM-DD HH:MM):', suggestion);
+    if (!input) return;
+    const when = new Date(input.trim().replace(' ', 'T'));
+    if (Number.isNaN(when.getTime())) { alert('Could not read that date. Use YYYY-MM-DD HH:MM.'); return; }
+    let claimsReviewed: boolean | undefined;
+    if (blog.origin === 'ai') {
+      if (!confirmAiRead(blog, `Schedule for ${when.toLocaleString()}`)) return;
+      claimsReviewed = true;
+    }
+    const res = await onBlogStatus(blog._id, 'published', undefined, claimsReviewed, when.toISOString());
+    if (!res.success) alert(res.message || 'Failed to schedule blog');
+  };
+
+  const doRegenerate = async (blog: Blog) => {
+    if (!window.confirm('Rewrite this AI draft from its topic?\n\nThe current text (including your edits) is replaced, the post goes back to Review, and it costs one Claude call (about a minute).')) return;
+    setRegenerating(blog._id);
+    try {
+      const { data } = await axios.post(`/api/admin/ai-blogs/${blog._id}/regenerate`);
+      alert(data?.message || 'Rewritten.');
+      onRefreshBlogs?.();
+    } catch (e) {
+      alert((axios.isAxiosError(e) && e.response?.data?.message) || 'Regenerate failed');
+    } finally {
+      setRegenerating(null);
+    }
+  };
+
   const doStatus = async (blog: Blog, status: BlogStatus) => {
     let reason: string | undefined;
     if (status === 'rejected') {
@@ -1902,8 +1946,7 @@ function BlogsManager({
     // AI-written posts need an explicit "I have read it" before going live.
     let claimsReviewed: boolean | undefined;
     if (status === 'published' && blog.origin === 'ai') {
-      const warn = blog.ai?.warnings?.length ? `\n\nReviewer notes:\n• ${blog.ai.warnings.join('\n• ')}` : '';
-      if (!window.confirm(`Publish this AI-written article?\n\nConfirm you have read the whole post and that it is accurate, on-topic and makes no rate, approval-time or lender claims beyond /loan-disclosure.${warn}`)) return;
+      if (!confirmAiRead(blog, 'Publish')) return;
       claimsReviewed = true;
     }
     const res = await onBlogStatus(blog._id, status, reason, claimsReviewed);
@@ -2105,6 +2148,22 @@ function BlogsManager({
 
       <AiBlogWriter isAdminUser={!!isAdminUser} onCreated={() => onRefreshBlogs?.()} />
 
+      {previewBlog && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setPreviewBlog(null)}>
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-4xl h-[90vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between gap-3 p-4 border-b">
+              <div className="min-w-0">
+                <p className="text-xs text-gray-500">Preview · {previewBlog.status || 'published'} · /blog/{previewBlog.slug}</p>
+                <p className="font-semibold text-gray-900 truncate">{previewBlog.title}</p>
+              </div>
+              <button onClick={() => setPreviewBlog(null)} className="p-1 rounded-full hover:bg-gray-100" title="Close"><X className="h-5 w-5" /></button>
+            </div>
+            {/* Sandboxed iframe (no scripts, no same-origin access): stored HTML shown as written. */}
+            <iframe title="Blog preview" sandbox="" className="flex-1 w-full" srcDoc={blogPreviewDoc(previewBlog)} />
+          </div>
+        </div>
+      )}
+
       {/* Status filter */}
       <div className="flex flex-wrap gap-2 mb-3">
         {(['all', 'draft', 'pending', 'published', 'rejected', 'archived'] as const).map((s) => (
@@ -2169,6 +2228,12 @@ function BlogsManager({
                               </details>
                             )}
                             {status === 'rejected' && blog.rejectionReason && <p className="text-xs text-red-600 mt-1">Rejected: {blog.rejectionReason}</p>}
+                            {status === 'pending' && blog.schedule?.publishAt && (
+                              <p className="text-xs text-emerald-700 mt-1">Scheduled: {new Date(blog.schedule.publishAt).toLocaleString()}{blog.schedule.by ? ` by ${blog.schedule.by}` : ''} (editing cancels it)</p>
+                            )}
+                            {status !== 'published' && blog.schedule?.error && !blog.schedule?.publishAt && (
+                              <p className="text-xs text-red-600 mt-1">{blog.schedule.error}</p>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -2180,8 +2245,17 @@ function BlogsManager({
                           {status === 'published' && (
                             <a href={`/blog/${blog.slug}`} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:bg-blue-50 p-1 rounded-full" title="View live"><Eye className="h-4 w-4" /></a>
                           )}
+                          <button onClick={() => setPreviewBlog(blog)} className="text-sky-600 hover:bg-sky-50 p-1 rounded-full" title="Preview article"><FileSearch className="h-4 w-4" /></button>
                           {(isAdminUser || status !== 'published') && (
                             <button onClick={() => setSelectedBlog(blog)} className="text-indigo-600 hover:bg-indigo-50 p-1 rounded-full" title="Edit"><Edit className="h-4 w-4" /></button>
+                          )}
+                          {isAdminUser && blog.origin === 'ai' && (status === 'draft' || status === 'pending' || status === 'rejected') && (
+                            <button onClick={() => doRegenerate(blog)} disabled={regenerating !== null} className="text-violet-600 hover:bg-violet-50 p-1 rounded-full disabled:opacity-40" title="Regenerate with AI">
+                              <RefreshCw className={`h-4 w-4 ${regenerating === blog._id ? 'animate-spin' : ''}`} />
+                            </button>
+                          )}
+                          {isAdminUser && (status === 'draft' || status === 'pending') && (
+                            <button onClick={() => doSchedule(blog)} className="text-emerald-600 hover:bg-emerald-50 p-1 rounded-full" title="Approve & schedule publishing"><CalendarClock className="h-4 w-4" /></button>
                           )}
 
                           {status === 'draft' && (
@@ -2216,6 +2290,17 @@ function BlogsManager({
   );
 }
 
+
+function escapeHtml(v: string): string {
+  return String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+}
+
+function blogPreviewDoc(b: Blog): string {
+  const meta = [b.author, b.category, b.focusKeyword ? `keyword: ${b.focusKeyword}` : ''].filter(Boolean).map((x) => escapeHtml(String(x))).join(' · ');
+  const img = b.image ? `<img src="${escapeHtml(b.image)}" alt="${escapeHtml(b.featuredImageAlt || '')}">` : '';
+  const css = 'body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;line-height:1.8;color:#333;font-size:17px}h1{line-height:1.25}h2{margin-top:1.8em}table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:6px 10px}img{max-width:100%;border-radius:8px}.meta{color:#666;font-size:14px}';
+  return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank" href="${SITE_ORIGIN}/"><style>${css}</style></head><body><h1>${escapeHtml(b.title)}</h1><p class="meta">${meta}</p>${img}${b.content || ''}</body></html>`;
+}
 
 // Testimonials Manager Component
 function TestimonialsManager({

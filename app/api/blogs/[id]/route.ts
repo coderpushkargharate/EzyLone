@@ -102,6 +102,10 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
       update['ai.claimFlags'] = scanClaims(['title', 'excerpt', 'seoTitle', 'seoDescription', 'content'].map(pick).join('\n'));
     }
 
+    // A scheduled post was approved as it stood. Any edit cancels the schedule
+    // so the changed text goes back through an admin's publish decision.
+    if (current.schedule?.publishAt) update.$unset = { schedule: 1 };
+
     // Editing an already-published post => bump modifiedAt (dateModified).
     if (current.status === 'published') update.modifiedAt = new Date();
 

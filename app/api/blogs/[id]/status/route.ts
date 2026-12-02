@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { revalidatePath } from 'next/cache';
 import { connectDB } from '@/lib/db';
 import { Blog, BlogStatus, BLOG_STATUSES } from '@/lib/models/Blog';
 import { isValidObjectId } from 'mongoose';
 import { audit } from '@/lib/audit';
 import { requireAuth, forbidden } from '@/lib/auth';
-import { canTransition, runSeoChecklist, isPublicStatus } from '@/lib/blog';
+import { canTransition, isPublicStatus } from '@/lib/blog';
+import { checkPublishable, revalidateBlogSurfaces, SCHEDULE_MIN_LEAD_MS, SCHEDULE_MAX_LEAD_MS } from '@/lib/blogPublish';
 import { plainText } from '@/lib/blogHtml';
-import { scanClaims } from '@/lib/seo-automation/claims';
 
 // Employees can only submit a post for review or pull it back to draft.
 // Publishing, rejecting, archiving and un-publishing are admin decisions.
@@ -18,7 +17,8 @@ export const dynamic = 'force-dynamic';
 
 // POST /api/blogs/:id/status — change publishing status (Blog Manager access;
 // approval actions are admin-only).
-// Body: { status: BlogStatus, rejectionReason?: string }
+// Body: { status: BlogStatus, rejectionReason?: string, claimsReviewed?: boolean,
+//         scheduleAt?: ISO time (admin; with status 'published' = approve now, go live later) }
 // The workflow (draft → pending → published / rejected / archived) is enforced
 // server-side; the client status is never trusted. Publishing runs the SEO
 // checklist and refuses if there are critical errors.
@@ -30,10 +30,11 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
   if (!isValidObjectId(params.id)) return NextResponse.json({ message: 'Blog not found' }, { status: 404 });
 
   try {
-    const { status, rejectionReason, claimsReviewed } = (await req.json()) as {
+    const { status, rejectionReason, claimsReviewed, scheduleAt } = (await req.json()) as {
       status: BlogStatus;
       rejectionReason?: string;
       claimsReviewed?: boolean;
+      scheduleAt?: string | null;
     };
 
     if (!status || !BLOG_STATUSES.includes(status)) {
@@ -56,25 +57,31 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
       );
     }
 
+    // Optional scheduled go-live (admin only, publish only). The post is
+    // approved now — every check below runs now — and stays 'pending' until
+    // the worker publishes it, re-running the same checks at that moment.
+    let publishAt: Date | null = null;
+    if (scheduleAt !== undefined && scheduleAt !== null && scheduleAt !== '') {
+      if (status !== 'published' || !isAdminUser) {
+        return NextResponse.json({ message: 'Only an admin can schedule a post, and only for publishing.' }, { status: 400 });
+      }
+      const t = new Date(String(scheduleAt));
+      const lead = t.getTime() - Date.now();
+      if (Number.isNaN(t.getTime()) || lead < SCHEDULE_MIN_LEAD_MS || lead > SCHEDULE_MAX_LEAD_MS) {
+        return NextResponse.json({ message: 'Pick a time at least 5 minutes from now and within 90 days.' }, { status: 400 });
+      }
+      if (from !== 'draft' && from !== 'pending') {
+        return NextResponse.json({ message: 'Only a draft or a post in review can be scheduled.' }, { status: 400 });
+      }
+      publishAt = t;
+    }
+
     // Publishing gate: block on critical SEO/quality errors.
     if (status === 'published') {
-      const check = runSeoChecklist({
-        title: blog.title,
-        slug: blog.slug,
-        content: blog.content,
-        excerpt: blog.excerpt,
-        image: blog.image,
-        featuredImageAlt: blog.featuredImageAlt,
-        category: blog.category,
-        author: blog.author,
-        seoTitle: blog.seoTitle,
-        seoDescription: blog.seoDescription,
-        focusKeyword: blog.focusKeyword,
-        canonicalUrl: blog.canonicalUrl,
-      });
-      if (check.errors.length > 0) {
+      const check = checkPublishable(blog);
+      if (check.seoErrors.length > 0) {
         return NextResponse.json(
-          { message: 'Cannot publish: fix the SEO/quality errors first.', errors: check.errors },
+          { message: 'Cannot publish: fix the SEO/quality errors first.', errors: check.seoErrors },
           { status: 422 }
         );
       }
@@ -83,14 +90,13 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
       // that need management approval, and the publishing admin must confirm
       // they have read it. (Human-written posts keep the existing behaviour.)
       if (blog.origin === 'ai') {
-        const flags = scanClaims([blog.title, blog.excerpt, blog.seoTitle, blog.seoDescription, blog.content].join('\n'));
-        if (blog.ai) blog.ai.claimFlags = flags;
-        if (flags.length > 0) {
+        if (blog.ai) blog.ai.claimFlags = check.claimFlags;
+        if (check.claimFlags.length > 0) {
           await blog.save();
           return NextResponse.json(
             {
               message: 'Cannot publish: this AI-written post contains claims that need management approval. Edit these sentences first.',
-              errors: flags.map((f) => `${f.label}: "${f.excerpt}"`),
+              errors: check.claimFlags.map((f) => `${f.label}: "${f.excerpt}"`),
             },
             { status: 422 }
           );
@@ -104,6 +110,17 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
         blog.claimsReview = { reviewedBy: gate.auth.username, reviewedAt: new Date() };
       }
     }
+
+    if (publishAt) {
+      blog.status = 'pending';
+      blog.rejectionReason = undefined;
+      blog.schedule = { publishAt, by: gate.auth.username, setAt: new Date() };
+      await blog.save();
+      await audit(gate.auth, 'blog_schedule', blog.slug, { from, publishAt: publishAt.toISOString(), ...(blog.origin === 'ai' ? { origin: 'ai' } : {}) }, req);
+      return NextResponse.json({ message: `Scheduled for ${publishAt.toISOString()}`, blog });
+    }
+    // Any other status change cancels a pending schedule.
+    if (blog.schedule?.publishAt) blog.schedule = undefined;
 
     if (status === 'rejected') {
       blog.rejectionReason = plainText(rejectionReason, 500) || 'No reason provided';
@@ -119,16 +136,8 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
     blog.status = status;
     await blog.save();
 
-    // Refresh public surfaces immediately (listing, detail, sitemap).
-    try {
-      revalidatePath('/blogs');
-      revalidatePath('/sitemap.xml');
-      revalidatePath(`/blog/${blog.slug}`);
-      // Product pages list related articles (components/RelatedArticles) — refresh them too.
-      if (status === 'published' || from === 'published') revalidatePath('/', 'layout');
-    } catch {
-      /* best-effort */
-    }
+    // Refresh public surfaces immediately (listing, detail, sitemap, related lists).
+    revalidateBlogSurfaces(blog.slug, status === 'published' || from === 'published');
 
     await audit(gate.auth, 'blog_status', blog.slug, { from, to: status, ...(blog.origin === 'ai' ? { origin: 'ai' } : {}) }, req);
     return NextResponse.json({ message: `Blog ${status}`, blog });

@@ -110,7 +110,7 @@ function getClient(): Anthropic {
 
 export class GeneratorError extends Error {
   constructor(
-    public kind: 'not_configured' | 'refusal' | 'truncated' | 'invalid_output' | 'api',
+    public kind: 'not_configured' | 'billing' | 'refusal' | 'truncated' | 'invalid_output' | 'api',
     message: string
   ) {
     super(message);
@@ -149,6 +149,13 @@ export function parseArticle(raw: string): GeneratedArticle {
   return a;
 }
 
+// Low balance has been reported both as 402 billing_error and as a 400
+// invalid_request_error whose message mentions the credit balance.
+function isLowCredit(e: InstanceType<typeof Anthropic.APIError>): boolean {
+  const type = (e as { type?: string }).type ?? (e.error as { error?: { type?: string } } | undefined)?.error?.type;
+  return type === 'billing_error' || (e.status === 400 && /credit balance/i.test(e.message));
+}
+
 export async function generateArticle(topic: BlogTopic, posts: { slug: string; title: string }[]): Promise<GenerateResult> {
   const anthropic = getClient();
   const model = seoModel();
@@ -169,7 +176,13 @@ export async function generateArticle(topic: BlogTopic, posts: { slug: string; t
     });
     message = await stream.finalMessage();
   } catch (e) {
+    // The SDK already retried 408/409/429/5xx/529 and connection errors (maxRetries: 2).
     if (e instanceof Anthropic.AuthenticationError) throw new GeneratorError('not_configured', 'Anthropic API key was rejected.');
+    if (e instanceof Anthropic.PermissionDeniedError) throw new GeneratorError('not_configured', 'This Anthropic API key is not allowed to use the configured model.');
+    if (e instanceof Anthropic.APIError && (e.status === 402 || isLowCredit(e))) {
+      throw new GeneratorError('billing', 'Anthropic account is out of credit. Add credit in the Claude Console (Billing), then try again.');
+    }
+    if (e instanceof Anthropic.NotFoundError) throw new GeneratorError('not_configured', `Model "${model}" was not found. Check SEO_ANTHROPIC_MODEL.`);
     if (e instanceof Anthropic.RateLimitError) throw new GeneratorError('api', 'Anthropic rate limit reached; will retry next run.');
     if (e instanceof Anthropic.APIError) throw new GeneratorError('api', `Anthropic API error ${e.status ?? ''}: ${e.message}`.slice(0, 300));
     throw new GeneratorError('api', `Anthropic request failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));

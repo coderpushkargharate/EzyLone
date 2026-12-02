@@ -142,5 +142,18 @@ console.log('Model output parsing');
   ok('missing body → GeneratorError', threw instanceof GeneratorError);
 }
 
+console.log('FAQ schema extraction');
+{
+  const { extractFaqs } = await import('../lib/blogFaq.ts');
+  const html = '<p>Intro</p><h2>Documents</h2><h3>Not a FAQ</h3><p>x</p>'
+    + '<h2>Frequently asked questions</h2><h3>Can I &amp; my spouse apply?</h3><p>Yes, <strong>varies</strong> by lender.</p>'
+    + '<h3>Is EzyLoan a lender?</h3><p>No.</p><ul><li>It is a facilitator.</li></ul>'
+    + '<h2>Next steps</h2><h3>Ignored</h3><p>y</p>';
+  const f = extractFaqs(html);
+  ok('only the FAQ section, in order', f.length === 2 && f[0].question === 'Can I & my spouse apply?' && f[1].question === 'Is EzyLoan a lender?');
+  ok('answers are plain text incl. lists', f[0].answer === 'Yes, varies by lender.' && f[1].answer === 'No. It is a facilitator.');
+  ok('no FAQ heading → nothing', extractFaqs('<h2>About</h2><h3>Q?</h3><p>A</p>').length === 0);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

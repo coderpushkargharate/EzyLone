@@ -12,6 +12,7 @@ import { syncGoogleMetrics, syncMetaInsights } from './insights';
 import { backoffMs, shouldDeadLetter, MAX_ATTEMPTS } from './retry';
 import { mlog, syncLog } from './log';
 import { runAiBlogBatch, automationEnabled, aiConfigured } from '@/lib/seo-automation/run';
+import { publishDueScheduledBlogs } from '@/lib/seo-automation/scheduledPublish';
 
 // Durable, restart-safe background processing on MongoDB (the deployment is a
 // long-running `next start` under PM2 with no separate queue service).
@@ -162,6 +163,11 @@ export async function runWorkerTick(opts: { periodicJobs?: boolean } = {}): Prom
       await periodic('marketing:insights', 6 * 3_600_000, async () => {
         await syncMetaInsights(30).catch(() => undefined);
         await syncGoogleMetrics(30).catch(() => undefined);
+      });
+      // Blog posts an admin approved and scheduled: publish when due (re-checked).
+      await periodic('blog:scheduled-publish', 60_000, async () => {
+        const r = await publishDueScheduledBlogs();
+        if (r.published.length || r.cancelled.length) mlog('info', 'blog_scheduled_publish', r);
       });
       // AI blog writer: once a week, only when SEO_AUTOMATION_ENABLED=true.
       // Started in the background (a run takes minutes) so it never holds up

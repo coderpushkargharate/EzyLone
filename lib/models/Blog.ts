@@ -61,6 +61,10 @@ export interface IBlog extends Document {
   };
   // Set by the admin who published an AI post after reading it.
   claimsReview?: { reviewedBy?: string; reviewedAt?: Date };
+  // Scheduled publishing: an admin approved the post now for a later go-live.
+  // The post stays 'pending' until the worker publishes it at publishAt
+  // (re-running every publish check). Editing the post clears the schedule.
+  schedule?: { publishAt?: Date; by?: string; setAt?: Date; error?: string };
 
   createdAt: Date;
   updatedAt: Date;
@@ -117,6 +121,7 @@ const BlogSchema = new Schema<IBlog>(
       outputTokens: Number,
     },
     claimsReview: { reviewedBy: String, reviewedAt: Date },
+    schedule: { publishAt: Date, by: String, setAt: Date, error: String },
   },
   {
     timestamps: true,
@@ -127,6 +132,8 @@ const BlogSchema = new Schema<IBlog>(
 
 // Fast lookups when an old slug is requested (301 redirect path).
 BlogSchema.index({ previousSlugs: 1 });
+// Scheduler scan: pending posts whose go-live time has passed.
+BlogSchema.index({ 'schedule.publishAt': 1 }, { sparse: true });
 // One AI draft per planned topic (sparse: human posts have no ai.topicId).
 BlogSchema.index({ 'ai.topicId': 1 }, { unique: true, sparse: true });
 
