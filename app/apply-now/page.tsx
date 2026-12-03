@@ -7,6 +7,7 @@ import Link from "next/link";
 import Script from "next/script";
 
 import { trackMetaLead } from "@/components/MetaPixel";
+import { trackOpenAIRegistration } from "@/components/OpenAIPixel";
 import { Truck, ArrowRight, ArrowLeft, Clock, FileText, AlertCircle, User, TrendingUp, CheckCircle,
   Building, Zap, Car, Info, Phone, Mail, MapPin, Lock, Handshake, ShieldCheck, Coins, ArrowLeftRight } from "lucide-react";
 
@@ -170,6 +171,8 @@ const ApplyNowPage: React.FC = () => {
 
       // ✅ Track conversion for Meta (Facebook) Pixel
       trackMetaLead({ content_name: formData.loanType, currency: 'INR', value: 1 }, leadEventId);
+      // OpenAI Ads conversion
+      trackOpenAIRegistration();
       trackEvent('submit_application', { form_id: 'apply_now', loan_type: formData.loanType });
 
       // ✅ Redirect to Thank You page after successful submission

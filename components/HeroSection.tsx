@@ -14,6 +14,7 @@ import { useFormGuard } from "@/components/FormGuard";
 import Image from "next/image";
 import { trackGoogleAdsConversion } from "@/lib/ads";
 import { trackMetaLead } from "@/components/MetaPixel";
+import { trackOpenAIRegistration } from "@/components/OpenAIPixel";
 import AdConsentCheckbox from "@/components/AdConsentCheckbox";
 import { trackEvent } from "@/lib/analytics";
 import { getAttributionPayload, newLeadEventId } from "@/lib/marketing/clientAttribution";
@@ -724,6 +725,8 @@ const HeroSection: React.FC<HeroProps> = ({ page, title, subtitle }) => {
           trackGoogleAdsConversion();
           // Meta Pixel lead
           trackMetaLead({ content_name: formData.loanType || "hero_form", currency: "INR", value: 1 }, leadEventId);
+          // OpenAI Ads conversion
+          trackOpenAIRegistration();
           trackEvent('generate_lead', { form_id: 'hero', loan_type: formData.loanType || undefined, page_type: page });
         } else {
           throw new Error("Unexpected response");
