@@ -6,6 +6,7 @@ import ConditionalFooter from '@/components/ConditionalFooter';
 import ScrollReveal from '@/components/ScrollReveal';
 import Script from 'next/script';
 import MetaPixel from '@/components/MetaPixel';
+import OpenAIPixel from '@/components/OpenAIPixel';
 import AttributionCapture from '@/components/AttributionCapture';
 import SiteTags from '@/components/SiteTags';
 import SiteTracker from '@/components/SiteTracker';
@@ -278,6 +279,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* ✅ META (FACEBOOK) PIXEL - base code + PageView, site-wide.
             Inert until NEXT_PUBLIC_META_PIXEL_ID is set (see components/MetaPixel.tsx). */}
         <MetaPixel />
+        {/* OpenAI Ads pixel (oaiq) - site-wide; see components/OpenAIPixel.tsx. */}
+        <OpenAIPixel />
         {/* UTM / click-id capture for CRM attribution (localStorage only; see lib/marketing/clientAttribution.ts). */}
         <AttributionCapture />
         {/* Pixel / GA4 IDs saved in the admin panel (no rebuild needed). */}
